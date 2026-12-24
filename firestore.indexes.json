@@ -1,0 +1,9 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "collection", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "matches", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "decks", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "settings", "fieldPath": "payload", "indexes": [] }
+  ]
+}

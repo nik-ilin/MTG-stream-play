@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  match /users/{uid}/avatars/current {
+   function mine(){return request.auth != null && request.auth.uid == uid && request.auth.token.firebase.sign_in_provider != 'anonymous';}
+   allow get, delete: if mine();
+   allow create,update: if mine() && request.resource.data.size()==1 && request.resource.data.image is string && request.resource.data.image.size()<=80023 && request.resource.data.image.matches('^data:image/(webp|jpeg);base64,[a-zA-Z0-9+/]+=*$');
+  }
+  match /users/{uid}/{kind}/{id} {
+   function owner(){
+    return request.auth != null && request.auth.uid == uid
+      && request.auth.token.firebase.sign_in_provider != 'anonymous'
+      && kind in ['collection','matches','settings','decks'];
+   }
+   function text(v,n){return v is string && v.size()<=n;}
+   function name(p,n){return text(p.name,n) && p.name.size()>0;}
+   function card(p){
+    return name(p,200) && p.finish in ['foil','nonfoil','etched']
+      && text(p.scryfall,36) && text(p.set,100) && text(p.number,60)
+      && text(p.location,500) && text(p.lang,50) && text(p.condition,80)
+      && text(p.price,40) && text(p.notes,8000) && text(p.text,8000)
+      && text(p.type,500) && text(p.mana,200) && text(p.mv,40)
+      && text(p.rarity,60) && text(p.color,100) && text(p.identity,100)
+      && text(p.power,50) && text(p.toughness,50) && text(p.quoted,80)
+      && text(p.source,200) && text(p.date,80) && text(p.added,80)
+      && text(p.image,400) && (p.size()==24 || (p.size()==25 && text(p.metadata,16000)));
+   }
+   function setting(p){
+    return (id.matches('i[a-f0-9]{64}_[0-9]+') && p.size()==0)
+      || (id=='profile' && name(p,40) && text(p.avatar,8) && text(p.username,32)
+      && text(p.format,24) && p.compact is bool && p.created is int && p.size()==6);
+   }
+   function analysis(a){
+    return a is map && a.size()==8 && a.analysisVersion is int && a.analyzedAt is int
+    && text(a.primaryArchetype,40) && a.secondaryArchetypes is list && a.secondaryArchetypes.size()<=6
+    && a.manualOverride is list && a.manualOverride.size()<=50 && a.affinityScores is map && a.affinityScores.size()<=50
+    && text(a.deckRevision,40) && a.confidence is int && a.confidence>=0 && a.confidence<=100;
+   }
+   function schema(p){
+    return (kind=='collection' && card(p))
+      || (kind=='settings' && setting(p))
+      || (kind=='decks' && name(p,80) && text(p.format,24) && text(p.commander,100)
+        && p.items is map && p.items.size()<=1000 && p.keys().hasOnly(['name','format','commander','items','updatedAt','analysis'])
+        && (!('updatedAt' in p)||(p.updatedAt is int && p.updatedAt>0))
+        && (!('analysis' in p)||analysis(p.analysis)))
+      || (kind=='matches' && p.seat is int && p.seat>=0 && p.room.players is list
+        && p.room.players.size()>=2 && p.room.players.size()<=6 && p.seat<p.room.players.size()
+        && p.room.actions is map && p.room.metadata is map && p.size()==2);
+   }
+   function valid(){
+    let d=request.resource.data;
+    return id.matches('[a-zA-Z0-9_-]{1,128}') && d.keys().hasOnly(['payload','qty','rev','ended'])
+     && (kind=='matches' ? (d.ended is int && d.ended>0) : !('ended' in d))
+     && d.payload is map && schema(d.payload)
+     && d.qty is int && d.qty>=1 && d.qty<=1000000 && d.rev is int;
+   }
+   allow read: if owner();
+   allow create: if owner() && valid() && request.resource.data.rev == 1;
+   allow update: if owner() && valid() && kind!='matches'
+     && (kind!='settings'||id=='profile') && request.resource.data.rev==resource.data.rev+1;
+   allow delete: if owner() && kind in ['collection','decks'];
+  }
+ }
+}

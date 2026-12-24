@@ -1,0 +1,126 @@
+.gallery {
+  display: grid;
+  gap: 26px 18px;
+  margin: 26px 0;
+}
+.print {
+  padding: 0;
+  position: relative;
+  background: none;
+  border: 0;
+  margin: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 380px;
+  overflow: clip;
+  overflow-clip-margin: 15px;
+}
+.art {
+  padding: 0;
+  width: 100%;
+  border: 0;
+  transition:
+    transform 0.28s,
+    box-shadow 0.3s;
+  box-shadow: 0 12px 22px #0007;
+  border-radius: 10px;
+}
+.art img,
+.detail img,
+.missing,
+.recent img {
+  width: 100%;
+  aspect-ratio: 488/680;
+  object-fit: contain;
+  display: block;
+}
+.missing {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 18px;
+  text-align: center;
+  padding: 8px;
+  color: #dac698;
+  background: radial-gradient(ellipse, #243b32, #0d1613);
+  border: 4px double #b0935773;
+  border-radius: 10px;
+}
+.missing span {
+  font: 3em var(--display);
+}
+.copies {
+  position: absolute;
+  top: -7px;
+  right: -5px;
+  padding: 4px 10px;
+  background: #0b1713;
+  color: #ffdf9a;
+  border: 1px solid #bc9a60;
+  box-shadow: 0 4px 12px #0009;
+  border-radius: 20px;
+  pointer-events: none;
+}
+.print:hover .art,
+.art:focus-visible {
+  transform: translateY(-5px) rotate(-0.65deg);
+  box-shadow: 0 16px 27px #000b;
+}
+.print[data-finish="foil"] em,
+.print[data-finish="etched"] em {
+  color: #edce82;
+}
+.print[data-finish="foil"]:hover .art {
+  box-shadow:
+    0 0 15px #8afce477,
+    5px 6px 12px #f4bb8277;
+}
+.tools,
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tools button {
+  padding: 5px 12px;
+  min-height: 36px;
+}
+.print .tools {
+  margin-top: 7px;
+  transition: opacity 0.2s;
+}
+.caption .link {
+  min-width: 0;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (hover: hover) {
+  .print:not(:hover, :focus-within) .tools {
+    opacity: 0;
+  }
+}
+dialog:has(.detail) {
+  width: min(94vw, 920px);
+}
+.detail {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  overflow-wrap: anywhere;
+}
+.detail .tools {
+  margin: 12px 0;
+}
+@media (max-width: 600px) {
+  .gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 20px 12px;
+  }
+  .detail {
+    grid-template-columns: 1fr;
+  }
+  .print .tools button {
+    padding: 4px 9px;
+  }
+}
