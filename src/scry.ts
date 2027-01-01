@@ -42,7 +42,11 @@ type Print = {
   power?: string;
   toughness?: string;
   lang: string;
-  prices: { eur: string | null; eur_foil: string | null };
+  prices: {
+    eur: string | null;
+    eur_foil: string | null;
+    eur_etched?: string | null;
+  };
   card_faces?: Print[];
 };
 const images = (v?: ImageUris) =>
@@ -74,7 +78,11 @@ function convert(x: Print) {
       x.frame_effects?.some((v) => ["showcase", "extendedart"].includes(v))
     ),
     finishes: x.finishes,
-    prices: [x.prices.eur ?? "", x.prices.eur_foil ?? ""],
+    prices: [
+      x.prices.eur ?? "",
+      x.prices.eur_foil ?? "",
+      x.prices.eur_etched ?? "",
+    ],
   };
   return {
     name: x.name,
@@ -146,7 +154,10 @@ function owned(c: Card): Result {
     quoted: info.metadataUpdatedAt?.slice(0, 10) ?? "",
   };
 }
-const inflight = new Map<string, Promise<Page>>();
+const inflight = new Map<
+  string,
+  { task: Promise<Page>; signal: AbortSignal }
+>();
 let chain = Promise.resolve(),
   blocked = 0;
 class ScryfallError extends Error {
@@ -158,7 +169,8 @@ async function request(path: string, signal: AbortSignal, ids?: Identifier[]) {
   const body = ids ? JSON.stringify({ identifiers: ids }) : undefined,
     key = path + (body ?? "");
   const existing = inflight.get(key);
-  if (existing && !signal.aborted) return existing;
+  signal.throwIfAborted();
+  if (existing && !existing.signal.aborted) return existing.task;
   const task = chain.then(async () => {
     signal.throwIfAborted();
     if (Date.now() < blocked)
@@ -215,11 +227,11 @@ async function request(path: string, signal: AbortSignal, ids?: Identifier[]) {
   chain = task
     .catch(() => {})
     .then(() => new Promise<void>((resolve) => setTimeout(resolve, 560)));
-  inflight.set(key, task);
+  inflight.set(key, { task, signal });
   try {
     return await task;
   } finally {
-    inflight.delete(key);
+    if (inflight.get(key)?.task === task) inflight.delete(key);
   }
 }
 export async function search(
@@ -316,6 +328,64 @@ function sameArtwork(localized: PrintData, english: PrintData) {
       localized.oracleId === english.oracleId) &&
     localized.cardFaces.length === english.cardFaces.length
   );
+}
+
+export function englishPriceIdentifier(card: Card) {
+  if (card.price || printLanguage(card) !== "es") return;
+  return identifiers(card).find((id): id is SetNumber => "set" in id);
+}
+
+export async function englishPriceReferences(
+  ids: SetNumber[],
+  signal: AbortSignal,
+) {
+  const db = await local;
+  const references = new Map<string, PrintData>();
+  const missing: SetNumber[] = [];
+  for (const id of ids) {
+    signal.throwIfAborted();
+    const key = printKey(id, "en");
+    const cached: Result | undefined = await db.get(
+      "cache",
+      "localized-print/" + key,
+    );
+    const info: PrintData | undefined =
+      cached?.lang === "en" ? JSON.parse(cached.metadata) : undefined;
+    if (info && Date.now() - Date.parse(info.metadataUpdatedAt) < 86400000)
+      references.set(key, info);
+    else missing.push(id);
+  }
+  if (!navigator.onLine) return references;
+  for (const part of batches(missing)) {
+    const keys = new Set(part.map((id) => printKey(id, "en")));
+    try {
+      const result = await request("cards/collection", signal, part);
+      for (const hit of result.cards) {
+        const key = printKey(setNumber(hit), hit.lang);
+        if (keys.has(key)) references.set(key, JSON.parse(hit.metadata));
+      }
+    } catch {
+      signal.throwIfAborted();
+      // References are optional. Keep any prices already read from the cache.
+      break;
+    }
+  }
+  return references;
+}
+
+export function englishPrice(
+  card: Card,
+  references: ReadonlyMap<string, PrintData>,
+) {
+  const id = englishPriceIdentifier(card);
+  const reference = id && references.get(printKey(id, "en"));
+  if (!reference?.finishes.includes(card.finish)) return;
+  const original = metadata(card);
+  if (original && !sameArtwork(original, reference)) return;
+  const index = ["nonfoil", "foil", "etched"].indexOf(card.finish);
+  const price = reference.prices[index];
+  if (price && Number.isFinite(Number(price)) && Number(price) >= 0)
+    return Number(price);
 }
 
 function enrichCard(

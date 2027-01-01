@@ -123,13 +123,16 @@ test("Enriquecimiento de JSON localizado conserva fichas y variantes", async ({
     calls.push(path);
     if (path === "/cards/collection") {
       const ids = r.request().postDataJSON().identifiers;
-      expect(ids).toEqual([
-        { set: "tst", collector_number: "7" },
-        { set: "tst", collector_number: "9" },
-        { set: "tst", collector_number: "10" },
-      ]);
       return r.fulfill({
-        json: { data: [scan("7", "en"), scan("9", "en"), scan("10", "en")] },
+        json: {
+          data: ids
+            .filter(({ collector_number }: { collector_number: string }) =>
+              ["7", "9", "10"].includes(collector_number),
+            )
+            .map(({ collector_number }: { collector_number: string }) =>
+              scan(collector_number, "en"),
+            ),
+        },
       });
     }
     const [, , , number, lang] = path.split("/");
@@ -252,6 +255,9 @@ test("Fallo de Scryfall deja la ficha pendiente y permite reintentar", async ({
   page,
 }) => {
   let fail = true;
+  await page.route("https://api.scryfall.com/cards/collection", (r) =>
+    r.fulfill({ json: { data: [] } }),
+  );
   await page.route("https://api.scryfall.com/cards/tst/7/es", (r) =>
     fail ? r.fulfill({ status: 503 }) : r.fulfill({ json: scan("7", "es") }),
   );
@@ -280,4 +286,66 @@ test("Fallo de Scryfall deja la ficha pendiente y permite reintentar", async ({
     "1 fichas completadas · 0 pendientes",
   );
   await expect(page.locator(".print")).toHaveCount(1);
+});
+
+test("Muestra una referencia inglesa por impresión y acabado sin guardar precios", async ({
+  page,
+}) => {
+  const calls: string[][] = [];
+  await page.route("https://api.scryfall.com/cards/collection", (r) => {
+    const ids = r.request().postDataJSON().identifiers as {
+      set: string;
+      collector_number: string;
+    }[];
+    calls.push(ids.map((x) => x.collector_number));
+    expect(ids.every((x) => x.set === "tst")).toBe(true);
+    return r.fulfill({
+      json: {
+        data: [
+          scan("7", "en"),
+          scan("7a", "en", { prices: { eur: "8", eur_foil: "9" } }),
+          scan("9", "ja", { prices: { eur: "95", eur_foil: "96" } }),
+        ],
+      },
+    });
+  });
+  const fixtures = [
+    { name: "Carta normal", number: "7", finish: "nonfoil" },
+    { name: "Carta foil", number: "7", finish: "foil" },
+    { name: "Carta etched", number: "7", finish: "etched" },
+    { name: "Variante", number: "7a", finish: "nonfoil" },
+    { name: "Precio manual", number: "8", finish: "nonfoil", price: "12.00" },
+    { name: "Otra lengua devuelta", number: "9", finish: "nonfoil" },
+  ].map((c) => ({ set: "tst", lang: "es", qty: 1, ...c }));
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/collection?import=1");
+  await page.locator("[type=file]").setInputFiles({
+    name: "references.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(fixtures)),
+  });
+  await page.getByText("Confirmar importación").click();
+  await page.getByText(/Completado/).waitFor();
+  await page.getByRole("button", { name: "Cerrar", exact: true }).click();
+  const card = (name: string) =>
+    page.locator(".print").filter({ hasText: name });
+  await expect(card("Carta normal")).toContainText(/Referencia EN 1,00/);
+  await expect(card("Carta foil")).toContainText(/Referencia EN 2,00/);
+  await expect(card("Variante")).toContainText(/Referencia EN 8,00/);
+  await expect(card("Carta etched")).toContainText("Sin precio");
+  await expect(card("Otra lengua devuelta")).toContainText("Sin precio");
+  await expect(card("Precio manual")).toContainText("12,00");
+  await expect(card("Precio manual")).not.toContainText("Referencia EN");
+  expect(calls).toEqual([["7", "7a", "9"]]);
+  const rows = await page.evaluate(async () => {
+    const { guestRows } = await import("/src/store.ts");
+    return ((await guestRows("collection")) as Card[]).map(
+      ({ price, lang, rev }) => ({ price, lang, rev }),
+    );
+  });
+  expect(rows.every((c) => c.lang === "es" && c.rev === 1)).toBe(true);
+  expect(rows.map((c) => c.price).filter(Boolean)).toEqual(["12.00"]);
+  await page.reload();
+  await expect(card("Carta normal")).toContainText(/Referencia EN 1,00/);
+  expect(calls[1]).toEqual(["9"]);
 });
