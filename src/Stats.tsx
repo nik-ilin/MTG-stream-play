@@ -16,6 +16,8 @@ import {
 import { money, worth, type Card, type Match } from "./model";
 import { reduceRoom, duration, counters } from "./game";
 import type { Library } from "./store";
+import { useEnglishPrices } from "./useEnglishPrices";
+import { englishPrice } from "./scry";
 export function Bars({
   title,
   cards,
@@ -124,6 +126,20 @@ function MatchPlayers({
 }
 export function Stats({ lib, home = false }: { lib: Library; home?: boolean }) {
   const { cards, matches } = lib;
+  const { references, loading } = useEnglishPrices(cards, home);
+  const { referenceWorth, unpriced } = useMemo(() => {
+    let referenceWorth = 0;
+    let unpriced = 0;
+    if (home) {
+      for (const card of cards) {
+        if (card.price) continue;
+        const reference = englishPrice(card, references);
+        if (reference === undefined) unpriced++;
+        else referenceWorth += reference * card.qty;
+      }
+    }
+    return { referenceWorth, unpriced };
+  }, [cards, references, home]);
   const stats = useMemo(() => matches.map(summary), [matches]);
   const n = stats.length,
     wins = stats.filter((s) => s.win).length;
@@ -173,7 +189,7 @@ export function Stats({ lib, home = false }: { lib: Library; home?: boolean }) {
                 Layers,
               ],
               ["Mazos", lib.decks.length, Layers],
-              ["Valor estimado", money(worth(cards)), Coins],
+              ["Valor estimado", money(worth(cards) + referenceWorth), Coins],
               ["Partidas", n, Swords],
               [
                 "Victorias",
@@ -201,14 +217,25 @@ export function Stats({ lib, home = false }: { lib: Library; home?: boolean }) {
             <Icon />
             <small>{k}</small>
             <b>{v}</b>
+            {k === "Valor estimado" && (
+              <small aria-live="polite">
+                {loading
+                  ? "Consultando referencias EN…"
+                  : referenceWorth > 0
+                    ? "Incluye " + money(referenceWorth) + " de referencias EN"
+                    : null}
+              </small>
+            )}
           </article>
         ))}
       </div>
       {home ? (
         <>
           <small>
-            {cards.filter((c) => !c.price).length} fichas sin cotización
-            excluidas del valor.
+            {!loading &&
+              (unpriced === 1
+                ? "1 ficha sin cotización excluida del valor."
+                : unpriced + " fichas sin cotización excluidas del valor.")}
           </small>
           <div className="split homeLists">
             <section>

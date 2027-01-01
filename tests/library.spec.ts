@@ -349,3 +349,83 @@ test("Muestra una referencia inglesa por impresión y acabado sin guardar precio
   await expect(card("Carta normal")).toContainText(/Referencia EN 1,00/);
   expect(calls[1]).toEqual(["9"]);
 });
+
+test("Valor estimado incluye referencias EN de toda la colección", async ({
+  page,
+}) => {
+  let requestedLatePrint = false;
+  await page.route("https://api.scryfall.com/cards/collection", (r) => {
+    const ids = r.request().postDataJSON().identifiers as {
+      set: string;
+      collector_number: string;
+    }[];
+    requestedLatePrint ||= ids.some(
+      (id) => id.set === "tst" && id.collector_number === "7a",
+    );
+    expect(ids.every((id) => id.collector_number !== "9")).toBe(true);
+    return r.fulfill({
+      json: {
+        data: [
+          scan("7", "en"),
+          scan("7a", "en", { prices: { eur: "8", eur_foil: "9" } }),
+        ],
+      },
+    });
+  });
+  const fixtures = [
+    ...Array.from({ length: 36 }, (_, i) => ({
+      name: "Carta inglesa " + i,
+      lang: "en",
+      qty: 1,
+    })),
+    {
+      name: "A referencia normal",
+      number: "7",
+      set: "tst",
+      lang: "es",
+      finish: "nonfoil",
+      qty: 3,
+    },
+    {
+      name: "Y con precio manual",
+      number: "9",
+      set: "tst",
+      lang: "es",
+      price: "4.00",
+      qty: 2,
+    },
+    {
+      name: "Z variante foil",
+      number: "7a",
+      set: "tst",
+      lang: "es",
+      finish: "foil",
+      qty: 2,
+    },
+  ];
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/collection?import=1");
+  await page.locator("[type=file]").setInputFiles({
+    name: "valuation.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(fixtures)),
+  });
+  await page.getByText("Confirmar importación").click();
+  await page.getByText(/Completado/).waitFor();
+  await page.goto("/");
+  const metric = page
+    .locator(".metrics article")
+    .filter({ hasText: "Valor estimado" });
+  await expect(metric.locator("b")).toHaveText(/29,00.*€/);
+  await expect(metric).toContainText(/Incluye 21,00.*€ de referencias EN/);
+  expect(requestedLatePrint).toBe(true);
+  await expect(
+    page.getByText("36 fichas sin cotización excluidas del valor."),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".metrics article")
+      .filter({ hasText: "Cartas físicas" })
+      .locator("b"),
+  ).toHaveText("43");
+});

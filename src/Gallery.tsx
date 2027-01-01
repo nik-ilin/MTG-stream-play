@@ -3,13 +3,9 @@ import { Pencil, RotateCw } from "lucide-react";
 import { money, run, type Card } from "./model";
 import { Modal } from "./Visual";
 import type { Library } from "./store";
-import { metadata, printKey, visualKey, type PrintData } from "./prints";
-import {
-  englishPrice,
-  englishPriceIdentifier,
-  englishPriceReferences,
-  useJob,
-} from "./scry";
+import { metadata, visualKey } from "./prints";
+import { englishPrice } from "./scry";
+import { useEnglishPrices } from "./useEnglishPrices";
 import "./gallery.css";
 export function Art({
   c,
@@ -88,40 +84,11 @@ export function Gallery({
     () => Array.from(groups).slice(0, take),
     [groups, take],
   );
-  const job = useJob();
-  const [references, setReferences] = useState(new Map<string, PrintData>());
-  const priceTargets = useMemo(() => {
-    const ids = new Map<
-      string,
-      NonNullable<ReturnType<typeof englishPriceIdentifier>>
-    >();
-    for (const [, list] of visible) {
-      for (const card of list) {
-        const id = englishPriceIdentifier(card);
-        if (id) ids.set(printKey(id, "en"), id);
-      }
-    }
-    return JSON.stringify(
-      [...ids.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([, id]) => id),
-    );
-  }, [visible]);
-  useEffect(() => {
-    if (job.running || priceTargets === "[]") return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => {
-      void englishPriceReferences(JSON.parse(priceTargets), controller.signal)
-        .then((prices) => {
-          if (!controller.signal.aborted) setReferences(prices);
-        })
-        .catch(() => {});
-    }, 350);
-    return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [job.running, priceTargets]);
+  const visibleCards = useMemo(
+    () => visible.flatMap(([, list]) => list),
+    [visible],
+  );
+  const { references } = useEnglishPrices(visibleCards);
   const reference = (card: Card) => englishPrice(card, references);
 
   useEffect(() => {
