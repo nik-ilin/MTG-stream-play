@@ -3,10 +3,18 @@ export type ImageUris = { normal?: string; large?: string; small?: string };
 export type PrintData = {
   id: string;
   oracleId?: string;
+  illustrationId?: string;
+  imageSource?: { id: string; lang: string };
+  referenceOnly?: boolean;
   printedName?: string;
   setName: string;
   imageUris?: ImageUris;
-  cardFaces: { name: string; imageUris?: ImageUris; oracleId?: string }[];
+  cardFaces: {
+    name: string;
+    printedName?: string;
+    imageUris?: ImageUris;
+    oracleId?: string;
+  }[];
   scryfallUri?: string;
   metadataUpdatedAt: string;
   alternate: boolean;
@@ -23,7 +31,7 @@ export function metadata(c: Card): PrintData | undefined {
 }
 export function visualKey(c: Card) {
   const key =
-    c.scryfall ||
+    (metadata(c)?.referenceOnly ? "" : c.scryfall) ||
     (c.set && c.number
       ? JSON.stringify([c.name, c.set, c.number, c.image])
       : c.id);
@@ -41,14 +49,26 @@ export function identifiers(c: Card): Identifier[] {
     });
   return out;
 }
+export function printLanguage(c: Card) {
+  return c.lang.trim().toLowerCase() || "en";
+}
+
+export function printIdentification(c: Card) {
+  const keys = identifiers(c);
+  return keys.find((key) => "set" in key) ?? keys[0];
+}
+
+export const printKey = (id: Identifier, lang: string) =>
+  JSON.stringify(id) + "/" + lang;
+
 export const batchSize = 75;
 export function pendingGroups(cards: Card[]) {
   const groups = new Map<string, Card[]>();
   for (const c of cards) {
     if (c.image && c.metadata) continue;
-    const key = identifiers(c)[0];
+    const key = printIdentification(c);
     if (!key) continue;
-    const k = JSON.stringify(key);
+    const k = printKey(key, printLanguage(c));
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(c);
   }

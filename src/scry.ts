@@ -5,6 +5,9 @@ import {
   identifiers,
   metadata,
   pendingGroups,
+  printIdentification,
+  printKey,
+  printLanguage,
   type ImageUris,
   type PrintData,
   type Identifier,
@@ -16,6 +19,8 @@ type Print = {
   id: string;
   oracle_id?: string;
   printed_name?: string;
+  illustration_id?: string;
+  image_status?: string;
   set_name: string;
   finishes: string[];
   variation?: boolean;
@@ -42,17 +47,22 @@ type Print = {
 };
 const images = (v?: ImageUris) =>
   v ? { normal: v.normal, large: v.large, small: v.small } : undefined;
+const hasScan = (x: Print) =>
+  !["missing", "placeholder"].includes(x.image_status ?? "");
+
 function convert(x: Print) {
   const info: PrintData = {
     id: x.id,
     oracleId: x.oracle_id,
+    illustrationId: x.illustration_id,
     printedName: x.printed_name,
     setName: x.set_name,
-    imageUris: images(x.image_uris),
+    imageUris: hasScan(x) ? images(x.image_uris) : undefined,
     cardFaces:
       x.card_faces?.map((f) => ({
         name: f.name,
-        imageUris: images(f.image_uris),
+        printedName: f.printed_name,
+        imageUris: hasScan(x) ? images(f.image_uris) : undefined,
         oracleId: f.oracle_id,
       })) ?? [],
     scryfallUri: x.scryfall_uri,
@@ -69,7 +79,7 @@ function convert(x: Print) {
   return {
     name: x.name,
     scryfall: x.id,
-    image: x.image_uris?.normal ?? x.card_faces?.[0]?.image_uris?.normal ?? "",
+    image: info.imageUris?.normal ?? info.cardFaces[0]?.imageUris?.normal ?? "",
     metadata: JSON.stringify(info),
     set: x.set,
     number: x.collector_number,
@@ -139,6 +149,11 @@ function owned(c: Card): Result {
 const inflight = new Map<string, Promise<Page>>();
 let chain = Promise.resolve(),
   blocked = 0;
+class ScryfallError extends Error {
+  constructor(public status: number) {
+    super(status === 404 ? "Sin coincidencias" : "Scryfall " + status);
+  }
+}
 async function request(path: string, signal: AbortSignal, ids?: Identifier[]) {
   const body = ids ? JSON.stringify({ identifiers: ids }) : undefined,
     key = path + (body ?? "");
@@ -168,13 +183,13 @@ async function request(path: string, signal: AbortSignal, ids?: Identifier[]) {
         "Scryfall 429 · pausa hasta " + new Date(blocked).toLocaleTimeString(),
       );
     }
-    if (!r.ok)
-      throw Error(
-        r.status === 404 ? "Sin coincidencias" : "Scryfall " + r.status,
-      );
+    if (!r.ok) throw new ScryfallError(r.status);
     const raw = await r.json();
     const result = {
-      cards: (raw.data as Print[]).map(convert),
+      cards: (raw.object === "card"
+        ? [raw as Print]
+        : (raw.data as Print[])
+      ).map(convert),
       more: Boolean(raw.has_more),
     };
     const tx = (await local).transaction("cache", "readwrite");
@@ -186,13 +201,14 @@ async function request(path: string, signal: AbortSignal, ids?: Identifier[]) {
         ...data.cardFaces.map((face) => face.name),
       ])
         if (name) void tx.store.put(x, "name/" + norm(name) + "/" + x.scryfall);
-      for (const k of [
-        { id: x.scryfall },
-        { set: x.set, collector_number: x.number.toLowerCase() },
-      ])
-        void tx.store.put(x, "print/" + JSON.stringify(k) + "/" + x.lang);
+      void tx.store.put(
+        x,
+        "localized-print/" + printKey({ id: x.scryfall }, ""),
+      );
+      void tx.store.put(x, "localized-print/" + printKey(setNumber(x), x.lang));
     }
-    if (!ids) void tx.store.put({ result, at: Date.now() }, path);
+    if (path.startsWith("cards/search?"))
+      void tx.store.put({ result, at: Date.now() }, path);
     await tx.done;
     return result;
   });
@@ -220,6 +236,7 @@ export async function search(
         c.scryfall &&
         c.image &&
         metadata(c) &&
+        !metadata(c)?.referenceOnly &&
         [
           c.name,
           metadata(c)?.printedName ?? "",
@@ -276,10 +293,125 @@ export function useJob() {
 export function cancelJob() {
   controller?.abort();
 }
+type SetNumber = Extract<Identifier, { set: string }>;
+const setNumber = (x: Result): SetNumber => ({
+  set: x.set.toLowerCase(),
+  collector_number: x.number.toLowerCase(),
+});
+const namesMatch = (card: Card, hit: Result, info: PrintData) =>
+  [
+    hit.name,
+    info.printedName,
+    ...info.cardFaces.flatMap((face) => [face.name, face.printedName]),
+    info.cardFaces.map((face) => face.printedName || face.name).join(" // "),
+  ].some((name) => name && norm(name) === norm(card.name));
+
+function sameArtwork(localized: PrintData, english: PrintData) {
+  return (
+    (!localized.illustrationId ||
+      !english.illustrationId ||
+      localized.illustrationId === english.illustrationId) &&
+    (!localized.oracleId ||
+      !english.oracleId ||
+      localized.oracleId === english.oracleId) &&
+    localized.cardFaces.length === english.cardFaces.length
+  );
+}
+
+function enrichCard(
+  card: Card,
+  exact: Result | undefined,
+  english: Result | undefined,
+  identified: Result | undefined,
+) {
+  const match = exact ?? english;
+  if (!match) return "Impresión no encontrada en Scryfall";
+  if (card.scryfall && card.scryfall.toLowerCase() !== match.scryfall) {
+    if (
+      !identified ||
+      printKey(setNumber(identified), "") !== printKey(setNumber(match), "")
+    )
+      return "El ID de Scryfall no corresponde a la edición y número de la ficha";
+  }
+  const info: PrintData = JSON.parse(match.metadata);
+  if (!card.scryfall && !namesMatch(card, match, info))
+    return "El nombre no coincide con la edición y número de la ficha";
+
+  const referenceOnly = !exact;
+  const fallback =
+    exact && !exact.image && english?.image ? english : undefined;
+  const fallbackInfo: PrintData | undefined =
+    fallback && JSON.parse(fallback.metadata);
+  const borrow =
+    fallbackInfo && sameArtwork(info, fallbackInfo) ? fallback : undefined;
+  const art = exact?.image
+    ? exact
+    : (borrow ?? (referenceOnly ? english : undefined));
+  const image = card.image || art?.image;
+  if (!image)
+    return "No hay imagen de esta impresión ni una alternativa inglesa compatible";
+
+  const imageInfo: PrintData | undefined =
+    (!card.image && art && JSON.parse(art.metadata)) || undefined;
+  const scryfall = exact?.scryfall ?? card.scryfall;
+  const details: PrintData = {
+    ...info,
+    id: scryfall,
+    ...(referenceOnly
+      ? { referenceOnly: true, printedName: undefined, scryfallUri: undefined }
+      : {}),
+    ...(!card.image && art && art.lang !== printLanguage(card)
+      ? { imageSource: { id: art.scryfall, lang: art.lang } }
+      : {}),
+    imageUris:
+      card.image && card.image !== match.image
+        ? undefined
+        : (imageInfo ?? info).imageUris,
+    cardFaces: info.cardFaces.map((face, index) => ({
+      ...face,
+      imageUris:
+        card.image && card.image !== match.image
+          ? undefined
+          : (imageInfo ?? info).cardFaces[index]?.imageUris,
+    })),
+  };
+  const price =
+    card.finish === "foil"
+      ? match.foilPrice
+      : card.finish === "nonfoil"
+        ? match.price
+        : "";
+  const result = {
+    ...card,
+    scryfall,
+    image,
+    metadata: JSON.stringify(details),
+    set: card.set || match.set,
+    number: card.number || match.number,
+    price: card.price || price,
+    source: card.source || (!card.price && price ? match.source : ""),
+    quoted: card.quoted || (!card.price && price ? match.quoted : ""),
+  };
+  for (const field of [
+    "rarity",
+    "color",
+    "identity",
+    "mana",
+    "mv",
+    "type",
+    "text",
+    "power",
+    "toughness",
+  ] as const)
+    result[field] ||= match[field];
+  return result;
+}
+
 export async function enrich(lib: Library, rows = lib.cards) {
   if (status.running) return;
-  const groups = pendingGroups(rows);
-  if (!groups.size) return;
+  const pending = rows.filter((card) => !card.image || !card.metadata);
+  if (!pending.length) return;
+  const groups = pendingGroups(pending);
   status.owner = lib.uid;
   controller = new AbortController();
   const { signal } = controller;
@@ -292,78 +424,144 @@ export async function enrich(lib: Library, rows = lib.cards) {
     )
       throw Error("Cambio de sesión");
   };
-  const known = new Map<string, Result>();
-  for (const c of lib.cards)
-    if (c.metadata && c.image)
-      for (const k of identifiers(c))
-        known.set(JSON.stringify(k) + "/" + c.lang, owned(c));
-  let done = 0,
-    updated = 0;
+
+  let updated = 0,
+    done = 0,
+    terminal = "";
+  const reasons = new Map<string, number>();
+  const note = (reason: string, count = 1) =>
+    reasons.set(reason, (reasons.get(reason) ?? 0) + count);
+  const skipped = pending.filter((card) => !printIdentification(card)).length;
+  if (skipped) note("Falta ID de Scryfall o edición y número", skipped);
   notify("Identificando " + groups.size + " impresiones…");
   try {
     const db = await local;
-    for (const batch of batches([...groups])) {
+    const known = new Map<string, Result>();
+    const misses = new Set<string>();
+    const index = (hit: Result) => {
+      known.set(printKey({ id: hit.scryfall }, ""), hit);
+      known.set(printKey(setNumber(hit), hit.lang), hit);
+    };
+    async function lookup(id: Identifier, lang: string) {
+      const key = printKey(id, lang);
+      if (known.has(key)) return known.get(key);
+      const cacheKey = printKey(id, "id" in id ? "" : lang);
+      const hit: Result | undefined =
+        (await db.get("cache", "localized-print/" + cacheKey)) ??
+        (lang === "en"
+          ? await db.get("cache", "print/" + cacheKey)
+          : undefined);
+      if (hit) index(hit);
+      return known.get(key);
+    }
+    async function bulk(ids: Identifier[]) {
+      const missing = new Map<string, Identifier>();
+      for (const id of ids) {
+        const lang = "id" in id ? "" : "en";
+        const key = printKey(id, lang);
+        if (!misses.has(key) && !(await lookup(id, lang))) missing.set(key, id);
+      }
+      for (const part of batches([...missing.values()])) {
+        check();
+        const page = await request("cards/collection", signal, part);
+        page.cards.forEach(index);
+      }
+      for (const key of missing.keys()) if (!known.has(key)) misses.add(key);
+    }
+    async function localized(id: SetNumber, lang: string) {
+      const cached = await lookup(id, lang);
+      const key = printKey(id, lang);
+      if (cached || misses.has(key) || lang === "en") return cached;
+      const path =
+        "cards/" +
+        [id.set, id.collector_number, lang].map(encodeURIComponent).join("/");
+      try {
+        check();
+        const page = await request(path, signal);
+        page.cards.forEach(index);
+      } catch (error) {
+        if (!(error instanceof ScryfallError && error.status === 404))
+          throw error;
+      }
+      const hit = known.get(key);
+      if (!hit) misses.add(key);
+      return hit;
+    }
+    for (const c of lib.cards) {
+      const info = metadata(c);
+      if (
+        c.scryfall &&
+        c.image &&
+        info?.id === c.scryfall &&
+        !info.imageSource &&
+        !info.referenceOnly
+      )
+        index(owned(c));
+    }
+    for (const batch of batches([...groups.values()])) {
       check();
-      const needed: Identifier[] = [];
-      for (const [key, list] of batch) {
-        for (const c of list) {
-          const k = key + "/" + c.lang;
-          if (!known.has(k)) {
-            const hit = await db.get("cache", "print/" + k);
-            if (hit) known.set(k, hit);
-          }
-        }
-        if (list.some((c) => !known.has(key + "/" + c.lang)))
-          needed.push(JSON.parse(key));
+      const targets = batch.map((list) => ({
+        list,
+        id: printIdentification(list[0])!,
+        lang: printLanguage(list[0]),
+      }));
+      await bulk(
+        targets
+          .filter(({ id, lang }) => "id" in id || lang === "en")
+          .map(({ id }) => id),
+      );
+      const resolved = [];
+      const references: Identifier[] = [];
+      for (const { id, lang, list } of targets) {
+        const byId = "id" in id ? await lookup(id, "") : undefined;
+        const tuple = "set" in id ? id : byId && setNumber(byId);
+        const exact = tuple ? await localized(tuple, lang) : undefined;
+        if (tuple && lang !== "en" && !exact?.image) references.push(tuple);
+        for (const c of list)
+          if (c.scryfall && c.scryfall.toLowerCase() !== exact?.scryfall)
+            references.push({ id: c.scryfall.toLowerCase() });
+        resolved.push({ list, exact, tuple });
       }
-      if (needed.length) {
-        const page = await request("cards/collection", signal, needed);
-        for (const hit of page.cards)
-          for (const k of [
-            { id: hit.scryfall },
-            { set: hit.set, collector_number: hit.number.toLowerCase() },
-          ])
-            known.set(JSON.stringify(k) + "/" + hit.lang, hit);
-      }
+      await bulk(references);
       const writes: Card[] = [];
-      for (const [key, list] of batch)
-        for (const c of list) {
-          const x = known.get(key + "/" + c.lang);
-          if (!x || !x.image) continue;
-          const print: PrintData = JSON.parse(x.metadata);
-          const names = [
-            x.name,
-            print.printedName ?? "",
-            ...print.cardFaces.map((face) => face.name),
-          ];
-          if (!c.scryfall && !names.some((name) => norm(name) === norm(c.name)))
-            continue;
-          const { foilPrice, ...fields } = x;
-          const price =
-            c.finish === "foil"
-              ? foilPrice
-              : c.finish === "etched"
-                ? ""
-                : x.price;
-          writes.push({
-            ...c,
-            ...fields,
-            price: c.price || price,
-            source: c.price ? c.source : x.source,
-            quoted: c.price ? c.quoted : x.quoted,
-          });
+      for (const { list, exact, tuple } of resolved) {
+        const english = tuple && (await lookup(tuple, "en"));
+        for (const card of list) {
+          const identified = card.scryfall
+            ? await lookup({ id: card.scryfall.toLowerCase() }, "")
+            : undefined;
+          const result = enrichCard(card, exact, english, identified);
+          if (typeof result === "string") note(result);
+          else writes.push(result);
         }
+      }
       for (let i = 0; i < writes.length; i += 200) {
         check();
         const part = writes.slice(i, i + 200);
-        await lib.write("collection", part);
+        await lib.write("collection", part, "enrich");
         updated += part.length;
       }
       done += batch.length;
       notify("Scryfall · " + done + " / " + groups.size);
     }
-    notify("Scryfall · " + updated + " fichas completadas", false);
-  } catch (e) {
-    notify(signal.aborted ? "Identificación cancelada" : String(e), false);
+  } catch (error) {
+    terminal = signal.aborted
+      ? "Identificación cancelada"
+      : error instanceof Error
+        ? error.message
+        : String(error);
   }
+  const details = [...reasons].map(
+    ([reason, count]) => reason + " (" + count + ")",
+  );
+  if (terminal) details.push(terminal);
+  notify(
+    "Scryfall · " +
+      updated +
+      " fichas completadas · " +
+      (pending.length - updated) +
+      " pendientes" +
+      (details.length ? " · " + details.join(" · ") : ""),
+    false,
+  );
 }

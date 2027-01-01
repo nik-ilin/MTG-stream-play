@@ -53,6 +53,8 @@ La identificación durante una importación es optativa. El archivo se guarda pr
 
 El [endpoint de colección](https://scryfall.com/docs/api/cards/collection) admite 75 identificadores por petición. La cola respeta los [límites por endpoint](https://scryfall.com/docs/api/rate-limits). Los trabajos grandes deben ejecutarse en una sola pestaña. No se descarga el [catálogo Bulk Data](https://scryfall.com/docs/api/bulk-data) en cada equipo. Para grandes archivos de un catálogo completo conviene preidentificar sin conexión antes de importar. Una importación inicial con identificación posterior puede escribir dos veces cada ficha en Firestore, más un comprobante por lote de importación.
 
+Para las fichas pendientes de otros idiomas, la búsqueda por [edición, número e idioma](https://scryfall.com/docs/api/cards/collector) distingue los identificadores de impresión. Si falta la imagen localizada, se puede usar el escaneo inglés de la misma edición y número. La imagen de referencia se registra por separado en los metadatos. Si Scryfall no tiene una ficha localizada, el resultado inglés no se asigna como su ID. La acción Completar con Scryfall se puede ejecutar sobre fichas ya guardadas. El resumen cuenta fichas, con independencia del número de copias.
+
 Las [imágenes](https://scryfall.com/docs/api/images) se cargan al navegar. La versión de producción añade una caché de hasta 120 imágenes públicas CORS con max-age positivo, con una vigencia máxima de siete días. Los objetos caducados se descartan al acceder y se retiran los más antiguos al superar el límite. Las imágenes que no se han visitado pueden faltar sin conexión. Borrar Cache Storage no modifica ni IndexedDB ni Firestore. Mantén una copia independiente de los datos locales.
 
 ## Inicio local

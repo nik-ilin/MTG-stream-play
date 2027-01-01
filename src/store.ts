@@ -161,7 +161,7 @@ export function useLibrary(uid: string) {
   async function write(
     b: Bucket,
     rows: Row[],
-    mode: "set" | "delete" | "delta" = "set",
+    mode: "set" | "delete" | "delta" | "enrich" = "set",
     receipt = "",
     photo?: string | null,
   ) {
@@ -185,6 +185,8 @@ export function useLibrary(uid: string) {
         if (mode === "delete") batch.delete(ref);
         else if (mode === "delta")
           batch.update(ref, { qty: increment(qty), rev: increment(1) });
+        else if (mode === "enrich")
+          batch.update(ref, { payload, rev: rev + 1 });
         else
           batch.set(ref, {
             payload,
@@ -220,7 +222,7 @@ export function useLibrary(uid: string) {
           throw Error("Cantidad fuera de rango");
         }
         pending.push(s.put({ ...old, qty, rev: old.rev + 1 }, key));
-      } else if ((old?.rev ?? 0) !== row.rev) {
+      } else if ((mode === "enrich" && !old) || (old?.rev ?? 0) !== row.rev) {
         tx.abort();
         throw Error("Conflicto de versión. Vuelve a abrir la ficha.");
       } else if (mode === "delete") pending.push(s.delete(key));

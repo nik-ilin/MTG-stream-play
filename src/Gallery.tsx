@@ -115,6 +115,16 @@ export function Gallery({
         {Array.from(groups)
           .slice(0, take)
           .map(([k, list]) => {
+            const prices = list
+              .filter((card) => card.price && Number.isFinite(+card.price))
+              .map((card) => +card.price);
+            const minPrice = Math.min(...prices),
+              maxPrice = Math.max(...prices);
+            const price = prices.length
+              ? minPrice === maxPrice
+                ? money(minPrice)
+                : money(minPrice) + " – " + money(maxPrice)
+              : "Sin precio";
             const c = list.find((x) => x.image) ?? list[0],
               meta = metadata(c);
             return (
@@ -162,7 +172,10 @@ export function Gallery({
                 </div>
                 <small>
                   {c.set.toUpperCase()} #{c.number} · {c.lang.toUpperCase()} ·{" "}
-                  <em>{c.finish}</em> {meta?.alternate ? "· Alternativa" : ""}
+                  <em>{c.finish}</em>
+                  {meta?.alternate ? " · Alternativa" : ""}
+                  {" · "}
+                  <span title="Precio por carta">{price}</span>
                 </small>
                 {list.length === 1 ? (
                   controls(c)

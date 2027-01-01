@@ -1,3 +1,4 @@
+import { scan } from "./scryfall-fixture";
 import { test, expect } from "@playwright/test";
 test("Dos dispositivos y sala", async ({ browser, page: a, baseURL }) => {
   const b = await browser.newPage({ baseURL });
@@ -38,6 +39,36 @@ test("Dos dispositivos y sala", async ({ browser, page: a, baseURL }) => {
     [a, b].map((p) => p.getByText("+", { exact: true }).click()),
   );
   for (const p of [a, b]) await p.getByText("× 3").waitFor();
+  await a.route("https://api.scryfall.com/cards/tst/7/es", (r) =>
+    r.fulfill({ json: scan("7", "es", { printed_name: "Carta en español" }) }),
+  );
+  await a.goto("/collection?import=1");
+  await a.locator("[type=file]").setInputFiles({
+    name: "cards.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify([
+        {
+          name: "Carta en español",
+          set: "tst",
+          number: "7",
+          lang: "es",
+          qty: 2,
+          price: "5",
+        },
+      ]),
+    ),
+  });
+  await a.getByText("Confirmar importación").click();
+  await a.getByText(/Completado/).waitFor();
+  await a.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await a.getByRole("button", { name: /Completar con Scryfall/ }).click();
+  await expect(a.getByRole("status")).toContainText(
+    "1 fichas completadas · 1 pendientes",
+  );
+  await expect(
+    b.locator(".print").filter({ hasText: "Carta en español" }),
+  ).toContainText(/TST #7 · ES · nonfoil.*5,00/);
   await a.goto("/decks");
   await a.getByPlaceholder("Nombre del mazo").fill("Private strategy");
   await a.getByText("Crear mazo").click();
